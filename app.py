@@ -7,24 +7,45 @@ import re
 from collections import Counter
 
 app = Flask(__name__)
-CORS(app) # 允許跨域請求，這行非常重要，不然 Apps Script 會被擋住！
+CORS(app) 
 
-# 1. 獲取台股字典
+# 1. 獲取台股字典 (升級版：包含上市與上櫃)
 def get_latest_taiwan_stocks():
-    url = "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL"
+    stock_dict = {}
+    
+    # --- 抓取上市股票 (TWSE) ---
+    twse_url = "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL"
     try:
-        response = requests.get(url)
-        stock_dict = {item.get('Code'): item.get('Name') for item in response.json() if item.get('Code') and item.get('Name')}
-        return stock_dict
-    except:
-        return {}
+        res_twse = requests.get(twse_url)
+        for item in res_twse.json():
+            code = item.get('Code')
+            name = item.get('Name')
+            if code and name:
+                stock_dict[code] = name
+    except Exception as e:
+        print(f"上市股票獲取失敗: {e}")
+
+    # --- 抓取上櫃股票 (TPEx) ---
+    tpex_url = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_quotes"
+    try:
+        res_tpex = requests.get(tpex_url)
+        for item in res_tpex.json():
+            # 上櫃 API 的欄位名稱跟上市不一樣
+            code = item.get('SecuritiesCompanyCode') 
+            name = item.get('CompanyName')
+            if code and name:
+                stock_dict[code] = name
+    except Exception as e:
+        print(f"上櫃股票獲取失敗: {e}")
+
+    return stock_dict
 
 # 2. 從網址萃取 YouTube Video ID
 def get_video_id(url):
     match = re.search(r"(?:v=|\/)([0-9A-Za-z_-]{11}).*", url)
     return match.group(1) if match else None
 
-# 3. API 接收端點 (當 Apps Script 發送資料來這裡時觸發)
+# 3. API 接收端點
 @app.route('/analyze', methods=['POST'])
 def analyze_videos():
     data = request.json
@@ -39,7 +60,6 @@ def analyze_videos():
 
     all_mentioned_stocks = []
     
-    # 逐一分析每個網址
     for url in urls:
         video_id = get_video_id(url)
         if not video_id:
@@ -49,12 +69,10 @@ def analyze_videos():
             transcript = YouTubeTranscriptApi.get_transcript(video_id, languages=['zh-TW', 'zh-Hant', 'zh'])
             text = TextFormatter().format_transcript(transcript).replace('\n', ' ')
             
-            # 錯字校正
-            alias_dict = {"台基電": "台積電", "台機電": "台積電", "尾創": "緯創", "偉創": "緯創"}
+            alias_dict = {"台基電": "台積電", "台機電": "台積電", "尾創": "緯創", "偉創": "緯創", "廣大": "廣達"}
             for wrong, correct in alias_dict.items():
                 text = text.replace(wrong, correct)
                 
-            # 找出這個節目提到的股票 (用 set 確保同一個節目重複提只算 1 次重疊)
             program_stocks = set()
             for code, name in stock_dict.items():
                 if len(name) >= 2 and name in text:
@@ -66,14 +84,11 @@ def analyze_videos():
             print(f"影片 {video_id} 處理失敗: {e}")
             continue
 
-    # 計算交叉比對 (重疊次數)
     stock_counts = Counter(all_mentioned_stocks)
     
-    # 整理成 Apps Script 網頁需要的格式
     result = []
     rank = 1
-    # 只取有重疊 (出現超過1次) 或前幾名的股票
-    for name, count in stock_counts.most_common(10): 
+    for name, count in stock_counts.most_common(15): # 改成抓前 15 名，因為加入上櫃後股票變多了
         result.append({
             "rank": rank,
             "name": name,
@@ -84,6 +99,5 @@ def analyze_videos():
 
     return jsonify(result)
 
-# 本地端測試用
 if __name__ == '__main__':
     app.run(debug=True, port=5000)
